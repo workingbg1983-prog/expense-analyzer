@@ -4,7 +4,7 @@ Upload a CSV of bank or UPI transactions and see where your money goes: spending
 
 ## Try it without setup
 
-1. Open the live demo: https://bgbalaji-expense-analyzer.hf.space
+1. Open the live demo: https://huggingface.co/spaces/bgbalaji/expense-analyzer
 2. Download `sample_transactions.csv` from this repository, or use your own fake data.
 3. Upload it, match the date, description and amount columns, and check the results.
 
