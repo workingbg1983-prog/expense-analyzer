@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Expense Analyzer</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 0; padding: 24px; background: #f5f7fa; color: #222; }
+  h1 { margin-top: 0; }
+  .card { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+  .privacy { background: #e8f4ff; border-left: 4px solid #2b7bd6; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  label { font-size: 14px; }
+  select, button { padding: 6px 10px; font-size: 14px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { border-bottom: 1px solid #eee; padding: 6px; text-align: left; }
+  .bar-row { display: flex; align-items: center; gap: 8px; margin: 4px 0; font-size: 14px; }
+  .bar-label { width: 150px; }
+  .bar { background: #2b9d6b; height: 16px; border-radius: 3px; }
+  .bar-value { white-space: nowrap; }
+  .metrics { display: flex; gap: 24px; flex-wrap: wrap; }
+  .metric strong { display: block; font-size: 22px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+
+<h1>Expense Analyzer</h1>
+
+<div class="card privacy">
+  <strong>Privacy:</strong> Your file is read inside your browser only. It is not uploaded to any server and is not saved. Close the page and it's gone.
+</div>
+
+<div class="card">
+  <p>Upload a CSV of bank or UPI transactions. <a href="#" id="sampleLink">Try the fake sample instead</a>.</p>
+  <input type="file" id="fileInput" accept=".csv">
+</div>
+
+<div id="mappingCard" class="card hidden">
+  <h3>1. Match your columns</h3>
+  <div class="row">
+    <label>Date <select id="colDate"></select></label>
+    <label>Description <select id="colDesc"></select></label>
+    <label>Amount <select id="colAmount"></select></label>
+    <button id="applyBtn">Apply</button>
+  </div>
+</div>
+
+<div id="resultsCard" class="hidden">
+  <div class="card">
+    <h3>2. Check and edit categories</h3>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Date</th><th>Description</th><th>Amount</th><th>Category</th></tr></thead>
+        <tbody id="txBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>3. Results</h3>
+    <div class="metrics">
+      <div class="metric"><strong id="mTotal">0</strong>Total spent</div>
+      <div class="metric"><strong id="mCount">0</strong>Transactions</div>
+      <div class="metric"><strong id="mMonths">0</strong>Months covered</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Spending by category</h3>
+    <div id="catChart"></div>
+  </div>
+
+  <div class="card">
+    <h3>Spending by month</h3>
+    <div id="monthChart"></div>
+  </div>
+
+  <div class="card">
+    <button id="downloadBtn">Download categorized CSV</button>
+  </div>
+</div>
+
+<script>
+// Keyword rules: category -> keywords (matched in lowercase description)
+const RULES = {
+  "Food": ["swiggy", "zomato", "restaurant", "cafe", "hotel", "dominos", "kfc", "mcdonald"],
+  "Groceries": ["bigbasket", "blinkit", "zepto", "dmart", "grocery", "supermarket"],
+  "Travel": ["uber", "ola", "rapido", "irctc", "metro", "petrol", "fuel", "fastag"],
+  "Shopping": ["amazon", "flipkart", "myntra", "meesho", "ajio"],
+  "Bills & Utilities": ["electricity", "water bill", "gas", "broadband", "airtel", "jio", "recharge", "bsnl"],
+  "Entertainment": ["netflix", "spotify", "prime video", "hotstar", "bookmyshow", "youtube"],
+  "Health": ["pharmacy", "medical", "hospital", "apollo", "clinic", "medplus"],
+  "Transfers": ["upi", "transfer", "neft", "imps"]
+};
+const CATEGORIES = [...Object.keys(RULES), "Other"];
+
+let headers = [];
+let rows = [];      // raw CSV rows (arrays)
+let transactions = []; // {date, month, description, amount, category}
+
+// Parse CSV text into arrays, handling quoted fields with commas
+function parseCSV(text) {
+  const result = [];
+  let row = [], field = "", inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"' && text[i + 1] === '"') { field += '"'; i++; }
+      else if (c === '"') inQuotes = false;
+      else field += c;
+    } else if (c === '"') inQuotes = true;
+    else if (c === ",") { row.push(field.trim()); field = ""; }
+    else if (c === "\n") { row.push(field.trim()); result.push(row); row = []; field = ""; }
+    else if (c !== "\r") field += c;
+  }
+  if (field.length || row.length) { row.push(field.trim()); result.push(row); }
+  return result.filter(r => r.some(x => x !== ""));
+}
+
+function parseMonth(text) {
+  let m = text.match(/(\d{1,2})[-\/](\d{1,2})[-\/](\d{2,4})/); // dd-mm-yyyy (day first)
+  if (m) {
+    const year = m[3].length === 2 ? "20" + m[3] : m[3];
+    return year + "-" + m[2].padStart(2, "0");
+  }
+  m = text.match(/(\d{4})-(\d{1,2})/); // yyyy-mm-dd
+  if (m) return m[1] + "-" + m[2].padStart(2, "0");
+  return null;
+}
+
+function parseAmount(text) {
+  const n = parseFloat(String(text).replace(/[^0-9.\-]/g, ""));
+  return isNaN(n) ? null : Math.abs(n);
+}
+
+function categorize(description) {
+  const text = description.toLowerCase();
+  for (const cat of Object.keys(RULES)) {
+    if (RULES[cat].some(k => text.includes(k))) return cat;
+  }
+  return "Other";
+}
+
+// Guess the column from its header name
+function guessColumn(words) {
+  const idx = headers.findIndex(h => words.some(w => h.toLowerCase().includes(w)));
+  return idx >= 0 ? idx : 0;
+}
+
+function fillSelect(id, selectedIndex) {
+  const sel = document.getElementById(id);
+  sel.innerHTML = headers.map((h, i) => `<option value="${i}">${h}</option>`).join("");
+  sel.value = selectedIndex;
+}
+
+function showMapping() {
+  fillSelect("colDate", guessColumn(["date"]));
+  fillSelect("colDesc", guessColumn(["desc", "narration", "particular", "details", "merchant"]));
+  fillSelect("colAmount", guessColumn(["amount", "debit", "value"]));
+  document.getElementById("mappingCard").classList.remove("hidden");
+}
+
+function applyMapping() {
+  const dIdx = +document.getElementById("colDate").value;
+  const dsIdx = +document.getElementById("colDesc").value;
+  const aIdx = +document.getElementById("colAmount").value;
+  transactions = [];
+  for (const r of rows.slice(1)) {
+    const month = parseMonth(r[dIdx] || "");
+    const amount = parseAmount(r[aIdx] || "");
+    if (!month || amount === null) continue;
+    const description = r[dsIdx] || "";
+    transactions.push({ date: r[dIdx], month, description, amount, category: categorize(description) });
+  }
+  if (transactions.length === 0) {
+    alert("No valid rows found. Check that the date and amount columns are correct.");
+    return;
+  }
+  document.getElementById("resultsCard").classList.remove("hidden");
+  renderAll();
+}
+
+function renderTable() {
+  const body = document.getElementById("txBody");
+  body.innerHTML = "";
+  transactions.forEach((t, i) => {
+    const tr = document.createElement("tr");
+    const options = CATEGORIES.map(c => `<option ${c === t.category ? "selected" : ""}>${c}</option>`).join("");
+    tr.innerHTML = `<td>${t.date}</td><td>${t.description}</td><td>${t.amount.toFixed(2)}</td>
+      <td><select data-i="${i}">${options}</select></td>`;
+    body.appendChild(tr);
+  });
+  body.querySelectorAll("select").forEach(sel => {
+    sel.addEventListener("change", e => {
+      transactions[+e.target.dataset.i].category = e.target.value;
+      renderAll();
+    });
+  });
+}
+
+function group(key) {
+  const totals = {};
+  transactions.forEach(t => { totals[t[key]] = (totals[t[key]] || 0) + t.amount; });
+  return Object.entries(totals).sort((a, b) => b[1] - a[1]);
+}
+
+function drawBars(containerId, entries) {
+  const max = Math.max(...entries.map(e => e[1]), 1);
+  document.getElementById(containerId).innerHTML = entries.map(([label, value]) =>
+    `<div class="bar-row">
+      <div class="bar-label">${label}</div>
+      <div class="bar" style="width:${(value / max) * 300}px"></div>
+      <div class="bar-value">${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}</div>
+    </div>`).join("");
+}
+
+function renderAll() {
+  renderTable();
+  const total = transactions.reduce((s, t) => s + t.amount, 0);
+  document.getElementById("mTotal").textContent = total.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  document.getElementById("mCount").textContent = transactions.length;
+  document.getElementById("mMonths").textContent = new Set(transactions.map(t => t.month)).size;
+  drawBars("catChart", group("category"));
+  drawBars("monthChart", group("month").sort((a, b) => a[0].localeCompare(b[0])));
+}
+
+function downloadCSV() {
+  const lines = ["date,month,description,amount,category"];
+  transactions.forEach(t => {
+    const desc = '"' + t.description.replace(/"/g, '""') + '"';
+    lines.push([t.date, t.month, desc, t.amount, t.category].join(","));
+  });
+  const blob = new Blob([lines.join("\n")], { type: "text/csv" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "categorized_expenses.csv";
+  a.click();
+}
+
+function loadText(text) {
+  rows = parseCSV(text);
+  if (rows.length < 2) { alert("This file has no transaction rows."); return; }
+  headers = rows[0];
+  showMapping();
+}
+
+document.getElementById("fileInput").addEventListener("change", e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => loadText(reader.result);
+  reader.readAsText(file);
+});
+
+document.getElementById("sampleLink").addEventListener("click", async e => {
+  e.preventDefault();
+  const text = await (await fetch("sample_transactions.csv")).text();
+  loadText(text);
+});
+
+document.getElementById("applyBtn").addEventListener("click", applyMapping);
+document.getElementById("downloadBtn").addEventListener("click", downloadCSV);
+</script>
+</body>
+</html>
